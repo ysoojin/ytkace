@@ -1,0 +1,40 @@
+name: Add RootHide DEB to existing release
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/add-roothide-release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: add-roothide-48197357569
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: youtube-build-48197357569
+      DEB: com.itzzace.ytkace_1.2.1_roothide.deb
+    steps:
+      - name: Verify and attach official RootHide package
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$REPO" >/dev/null
+          curl --fail --location --retry 3 --output "$DEB" "https://github.com/itzzace/ytkace/releases/download/v1.2.1/$DEB"
+          echo "01e001bd016bf9b65e751a48a27f94dd78c1bda3ead7e2f7187fb990eabce6f9  $DEB" | sha256sum --check
+          test "$(dpkg-deb -f "$DEB" Package)" = com.itzzace.ytkace
+          test "$(dpkg-deb -f "$DEB" Version)" = 1.2.1
+          dpkg-deb -f "$DEB" Architecture
+          gh release download "$TAG" --repo "$REPO" --pattern SHA256SUMS.txt
+          if ! grep -Fq "$DEB" SHA256SUMS.txt; then
+            sha256sum "$DEB" >> SHA256SUMS.txt
+          fi
+          gh release upload "$TAG" "$DEB" --repo "$REPO" --clobber
+          gh release upload "$TAG" SHA256SUMS.txt --repo "$REPO" --clobber
+          echo "RootHide DEB: official upstream v1.2.1, SHA256 verified." >> "$GITHUB_STEP_SUMMARY"
