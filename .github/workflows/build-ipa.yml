@@ -110,6 +110,32 @@ jobs:
         name: YTKACE-deb-rootless
         path: built-deb/*.deb
         if-no-files-found: error
+    - name: Build YTKACE RootHide DEB
+      shell: bash
+      run: |
+        set -euo pipefail
+        export CLANG_MODULE_CACHE_PATH="${RUNNER_TEMP}/ytkace-roothide-clang-modules-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        mkdir -p "$CLANG_MODULE_CACHE_PATH" built-roothide
+        (
+          cd upstream-ytkace
+          make clean THEOS_PACKAGE_SCHEME=roothide
+          rm -rf .theos packages
+          make -j1 package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+        )
+        shopt -s nullglob
+        packages=(upstream-ytkace/packages/*.deb)
+        (( ${#packages[@]} == 1 )) || { echo 'Expected exactly one RootHide DEB' >&2; exit 1; }
+        deb="${packages[0]}"
+        version="$(cat built-ytkace/ytkace-version.txt)"
+        test "$(dpkg-deb -f "$deb" Package)" = com.itzzace.ytkace
+        test "$(dpkg-deb -f "$deb" Version)" = "$version"
+        test "$(dpkg-deb -f "$deb" Architecture)" = iphoneos-arm64e
+        cp "$deb" "built-roothide/com.itzzace.ytkace_${version}_roothide.deb"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: YTKACE-deb-roothide
+        path: built-roothide/*.deb
+        if-no-files-found: error
   package:
     needs: ytkace
     runs-on: macos-15
@@ -1083,16 +1109,37 @@ jobs:
       with:
         name: YTKACE-deb-rootless
         path: release-files/deb
-    - name: Validate and publish IPA plus DEB
+    - uses: actions/download-artifact@v8
+      with:
+        name: YTKACE-deb-roothide
+        path: release-files/roothide
+    - name: Validate and publish IPA plus Rootless and RootHide DEBs
       shell: bash
-      run: "set -euo pipefail\nshopt -s nullglob\nipas=(release-files/ipa/*.ipa)\ndebs=(release-files/deb/*.deb)\n\
-        if (( ${#ipas[@]} != 1 || ${#debs[@]} != 1 )); then\n  echo 'Expected exactly one IPA and one DEB' >&2\n\
-        \  exit 1\nfi\ndpkg-deb --info \"${debs[0]}\" >/dev/null\nassets=(\"${ipas[0]}\" \"${debs[0]}\")\nsha256sum\
-        \ \"${assets[@]}\" > SHA256SUMS.txt\nassets+=(SHA256SUMS.txt)\nnotes='YTKACE IPA and Rootless DEB. Selected\
-        \ tweak DEBs, when built, are integrated from the original decrypted IPA in one cyan pass. See Actions summary\
-        \ for included/failed tweaks. A FALLBACK filename means optional tweaks were NOT injected. No individual\
-        \ tweak artifacts. Device compatibility requires testing.'\nif gh release view \"$RELEASE_TAG\" --repo \"\
-        $REPO\" >/dev/null 2>&1; then\n  gh release upload \"$RELEASE_TAG\" \"${assets[@]}\" --clobber --repo \"\
-        $REPO\"\nelse\n  gh release create \"$RELEASE_TAG\" --repo \"$REPO\" --target \"$GITHUB_SHA\" \\\n    --title\
-        \ \"YouTube IPA + YTKACE DEB (run $GITHUB_RUN_ID)\" \\\n    --notes \"$notes\" \"${assets[@]}\"\nfi\necho\
-        \ \"https://github.com/$REPO/releases/tag/$RELEASE_TAG\" >> \"$GITHUB_STEP_SUMMARY\"\n"
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        ipas=(release-files/ipa/*.ipa)
+        debs=(release-files/deb/*.deb)
+        hides=(release-files/roothide/*.deb)
+        if (( ${#ipas[@]} != 1 || ${#debs[@]} != 1 || ${#hides[@]} != 1 )); then
+          echo 'Expected exactly one IPA, one Rootless DEB and one RootHide DEB' >&2
+          exit 1
+        fi
+        dpkg-deb --info "${debs[0]}" >/dev/null
+        dpkg-deb --info "${hides[0]}" >/dev/null
+        test "$(dpkg-deb -f "${hides[0]}" Architecture)" = iphoneos-arm64e
+        test "$(dpkg-deb -f "${hides[0]}" Version)" = "$(dpkg-deb -f "${debs[0]}" Version)"
+        assets=("${ipas[0]}" "${debs[0]}" "${hides[0]}")
+        for asset in "${assets[@]}"; do
+          (cd "$(dirname "$asset")" && sha256sum "$(basename "$asset")")
+        done > SHA256SUMS.txt
+        assets+=(SHA256SUMS.txt)
+        notes='YTKACE IPA, Rootless DEB and RootHide DEB. Selected tweak DEBs, when built, are integrated from the original decrypted IPA in one cyan pass. See Actions summary for included/failed tweaks. A FALLBACK filename means optional tweaks were NOT injected. No individual tweak artifacts. Device compatibility requires testing.'
+        if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber --repo "$REPO"
+        else
+          gh release create "$RELEASE_TAG" --repo "$REPO" --target "$GITHUB_SHA" \
+            --title "YouTube IPA + YTKACE Rootless + RootHide DEB (run $GITHUB_RUN_ID)" \
+            --notes "$notes" "${assets[@]}"
+        fi
+        echo "https://github.com/$REPO/releases/tag/$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
